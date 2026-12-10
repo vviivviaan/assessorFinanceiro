@@ -155,8 +155,10 @@ class TestChat:
         for variavel in ("GROQ_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY"):
             monkeypatch.delenv(variavel, raising=False)
         rodar(estado.submit_message({"chat_input": "oi"}))
-        assert "cadastre sua chave de API" in estado.chat_history[-1]["content"]
+        assert "falta uma chave de API" in estado.chat_history[-1]["content"]
+        assert "Configurações" in estado.chat_history[-1]["content"]
         assert llm_falso["mensagens"] == []
+        assert estado.tem_chave_api is False  # mostra a faixa de aviso acima do chat
 
     def test_so_as_mensagens_recentes_vao_para_o_prompt(self, llm_falso, monkeypatch):
         estado = novo_estado()

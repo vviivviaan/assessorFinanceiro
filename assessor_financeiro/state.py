@@ -104,9 +104,14 @@ TAMANHO_MAX_NOME_CLIENTE = 60
 
 
 MENSAGEM_SEM_CHAVE = (
-    "🔑 Para conversar comigo, cadastre sua chave de API (Groq, OpenAI, "
-    "Google ou, opcionalmente, Claude) em **Configurações** — o ícone de chave "
-    "no topo da tela."
+    "🔑 **Ainda não consigo responder: falta uma chave de API.**\n\n"
+    "A vivIA usa um provedor de inteligência artificial (Groq, OpenAI, Google "
+    "Gemini ou Claude), e cada pessoa usa a própria chave. O sistema está "
+    "funcionando, só falta esse passo:\n\n"
+    "1. Clique em **Configurações** (ícone de chave, no topo da tela).\n"
+    "2. Passe o mouse no ícone ⓘ ao lado de um provedor para ver como criar a "
+    "chave (o **Groq** e o **Gemini** têm plano gratuito).\n"
+    "3. Cole a chave, clique em **Salvar** e mande sua mensagem de novo."
 )
 
 
@@ -987,7 +992,10 @@ class AdvisorState(AuthMixin, rx.State):
             return
 
         chaves = self._chaves_decifradas()
-        if not any(provedor_tem_chave(p, chaves) for p in API_KEY_ENV_VARS):
+        self.tem_chave_api = any(provedor_tem_chave(p, chaves) for p in API_KEY_ENV_VARS)
+        if not self.tem_chave_api:
+            # Sem chave a IA não é chamada: a pessoa recebe a explicação na hora,
+            # em vez de achar que o sistema travou.
             self._add_chat_message(role="user", content=user_query)
             self._add_chat_message(role="agent", content=MENSAGEM_SEM_CHAVE)
             self._carregar_dados_sessao()

@@ -4,6 +4,7 @@ Não importa Reflex: usa `transaction_repository` (acesso ao banco) e
 `security` (hash/criptografia). `state.py` só chama estas funções.
 """
 import datetime
+import logging
 import re
 import threading
 import time
@@ -22,6 +23,8 @@ PROVEDORES = {
     "anthropic": "Claude (Anthropic)",
 }
 SENHA_MIN = 8
+NOME_MIN = 3
+NOME_MAX = 120
 VALIDADE_SESSAO_DIAS = 30
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -37,6 +40,33 @@ _trava = threading.Lock()
 # Pedidos de código de redefinição por e-mail (evita usar o app para disparar spam).
 MAX_PEDIDOS_CODIGO = 3
 _pedidos_codigo: dict[str, list[float]] = {}
+
+logger = logging.getLogger(__name__)
+
+# Como obter a chave de cada provedor (ícone de ajuda nas Configurações).
+AJUDA_PROVEDORES = {
+    "groq": {
+        "descricao": "Modelos abertos muito rápidos. Tem plano gratuito, ideal para começar.",
+        "url": "https://console.groq.com/keys",
+        "site": "console.groq.com",
+    },
+    "openai": {
+        "descricao": "Modelos GPT. É pago por uso: precisa adicionar créditos na conta.",
+        "url": "https://platform.openai.com/api-keys",
+        "site": "platform.openai.com",
+    },
+    "google": {
+        "descricao": "Modelos Gemini, criados no Google AI Studio. Tem plano gratuito.",
+        "url": "https://aistudio.google.com/apikey",
+        "site": "aistudio.google.com",
+    },
+    "anthropic": {
+        "descricao": "Modelos Claude. Opcional e pago por uso; quando cadastrada, "
+        "a assessora passa a responder com o Claude.",
+        "url": "https://platform.claude.com/settings/keys",
+        "site": "platform.claude.com",
+    },
+}
 
 
 def _tentativas_recentes(chave: str, agora: float) -> list[float]:
@@ -65,7 +95,30 @@ def normalizar_email(email: str) -> str:
     return (email or "").strip().lower()
 
 
-def registrar(email: str, senha: str):
+def normalizar_nome(nome: str) -> str:
+    """Tira espaços extras: "  ana   maria " -> "ana maria"."""
+    return " ".join((nome or "").split())
+
+
+def validar_nome(nome: str) -> str:
+    nome = normalizar_nome(nome)
+    if len(nome) < NOME_MIN:
+        raise ErroAutenticacao("Informe seu nome completo.")
+    if len(nome) > NOME_MAX:
+        raise ErroAutenticacao(f"O nome pode ter no máximo {NOME_MAX} caracteres.")
+    return nome
+
+
+def primeiro_nome(nome: str) -> str:
+    partes = normalizar_nome(nome).split(" ")
+    return partes[0] if partes and partes[0] else ""
+
+
+def registrar(email: str, senha: str, nome: str | None = None):
+    """Cria a conta. `nome` é obrigatório na tela de cadastro; o valor None
+    (só usado em testes e scripts) cria a conta sem nome."""
+    if nome is not None:
+        nome = validar_nome(nome)
     email = normalizar_email(email)
     if not _EMAIL_RE.match(email):
         raise ErroAutenticacao("Informe um e-mail válido.")
@@ -75,7 +128,7 @@ def registrar(email: str, senha: str):
         raise ErroAutenticacao("Já existe uma conta com esse e-mail.")
 
     primeiro_usuario = repo.count_usuarios() == 0
-    usuario = repo.create_usuario(email, security.hash_senha(senha))
+    usuario = repo.create_usuario(email, security.hash_senha(senha), nome or "")
     if primeiro_usuario:
         # Tudo que existia antes do login (perfil único "default_user" e
         # clientes sem dono) passa a ser dela.
@@ -83,6 +136,43 @@ def registrar(email: str, senha: str):
             usuario.id, DEFAULT_SESSION_ID, session_id_pessoal(usuario.id)
         )
     return usuario
+
+
+def enviar_confirmacao_cadastro(email: str, nome: str = "") -> bool:
+    """E-mail de confirmação de cadastro. Nunca impede o cadastro: se o e-mail
+    não estiver configurado ou falhar, só registra no log e devolve False."""
+    if not email_service.configurado():
+        return False
+    saudacao = f"Olá, {primeiro_nome(nome)}!" if primeiro_nome(nome) else "Olá!"
+    texto = (
+        f"{saudacao}\n\n"
+        "Sua conta na vivIA foi criada com sucesso.\n\n"
+        f"E-mail de acesso: {email}\n\n"
+        "Para começar a conversar com a assessora, entre no app, abra "
+        "Configurações (ícone de chave no topo) e cadastre uma chave de API "
+        "de um dos provedores (o Groq e o Gemini têm plano gratuito).\n\n"
+        "Se você esquecer a senha, use “Esqueci minha senha” na tela de entrada.\n\n"
+        "Se não foi você quem criou esta conta, ignore este e-mail."
+    )
+    try:
+        email_service.enviar(email, "Bem-vinda(o) à vivIA — conta criada", texto)
+        return True
+    except email_service.ErroEnvioEmail:
+        logger.exception("Falha ao enviar a confirmação de cadastro")
+        return False
+
+
+def enviar_confirmacao_cadastro_em_segundo_plano(email: str, nome: str = "") -> None:
+    """Não faz a pessoa esperar o e-mail sair para entrar no app."""
+    threading.Thread(
+        target=enviar_confirmacao_cadastro, args=(email, nome), daemon=True
+    ).start()
+
+
+def atualizar_nome(usuario_id: int, nome: str) -> str:
+    nome = validar_nome(nome)
+    repo.atualizar_nome(usuario_id, nome)
+    return nome
 
 
 def autenticar(email: str, senha: str):
@@ -275,6 +365,9 @@ def chaves_mascaradas(usuario_id: int) -> list[dict[str, str]]:
             "nome": nome,
             "salva": "sim" if codigo in salvas else "nao",
             "mascara": f"••••{salvas[codigo][-4:]}" if codigo in salvas else "",
+            "ajuda": AJUDA_PROVEDORES[codigo]["descricao"],
+            "url": AJUDA_PROVEDORES[codigo]["url"],
+            "site": AJUDA_PROVEDORES[codigo]["site"],
         }
         for codigo, nome in PROVEDORES.items()
     ]

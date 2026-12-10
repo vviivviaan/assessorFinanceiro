@@ -21,8 +21,12 @@ O SQLite (`reflex.db`) é só para uso local: no Render o disco é apagado a cad
 | `VIVIA_USAR_CHAVES_DO_ENV` | `false` | impede que visitantes usem as SUAS chaves |
 | `API_URL` | `https://<nome>.onrender.com` (sem barra no final) | endereço que o navegador usa para falar com o servidor |
 | `PORT` | (o Render define sozinho) | porta do servidor |
-| `RESEND_API_KEY` | chave do Resend (opcional) | envia o código do "Esqueci minha senha" |
-| `EMAIL_FROM` | remetente (opcional) | ex.: `vivIA <onboarding@resend.dev>` (padrão com o Resend) |
+| `BREVO_API_KEY` | chave do Brevo (recomendado) | envia a confirmação de cadastro e o código do "Esqueci minha senha" para qualquer e-mail |
+| `EMAIL_FROM` | remetente verificado | ex.: `vivIA <seu.email@gmail.com>` (obrigatório com o Brevo) |
+| `RESEND_API_KEY` | chave do Resend (alternativa) | sem domínio próprio, só entrega para o dono da conta do Resend |
+
+> **Não defina `DB_URL` no Render.** Ela é só para o docker compose local. Se existir,
+> o app continua usando a `DATABASE_URL` (Neon), que tem prioridade, mas evite confusão.
 
 Gere a `VIVIA_SECRET_KEY` uma vez, guarde num lugar seguro e **nunca troque**
 (trocar deixa as chaves já salvas ilegíveis):
@@ -65,28 +69,50 @@ em Configurações depois de criar a conta (Groq tem plano gratuito).
    Ao subir, o container roda `reflex db migrate` e depois inicia o app.
 6. Abra a URL `https://<nome>.onrender.com`, crie a conta e teste.
 
-## "Esqueci minha senha" (opcional)
+## E-mails: confirmação de cadastro e "Esqueci minha senha"
 
-Dentro do app já existe "Alterar senha" (Configurações). O **"Esqueci minha senha"** manda um
-código por e-mail e só aparece funcionando se o servidor tiver um serviço de e-mail:
+O app envia dois e-mails: a **confirmação de cadastro** (ao criar a conta) e o **código do
+"Esqueci minha senha"**. Para isso o servidor precisa de um serviço de e-mail. O recomendado é o
+**Brevo** (gratuito, 300 e-mails por dia, entrega para qualquer pessoa sem domínio próprio):
 
-1. Crie uma conta gratuita em **resend.com**, gere uma **API Key** e coloque no Render como
-   `RESEND_API_KEY` (e faça um novo deploy / "Save, rebuild and deploy").
-2. Sem domínio próprio, o Resend usa o remetente de teste `onboarding@resend.dev` e **só entrega
-   para o e-mail dono da conta do Resend**. Para qualquer pessoa receber, verifique um domínio no
-   Resend e defina `EMAIL_FROM` (ex.: `vivIA <nao-responda@seudominio.com>`).
-3. O Render gratuito **bloqueia SMTP** (Gmail etc.), por isso usamos a API do Resend (HTTPS).
-   Localmente dá para usar SMTP: `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USER`, `SMTP_PASSWORD`
-   (no Gmail, uma "senha de app") e `EMAIL_FROM`.
+1. Crie uma conta gratuita em **brevo.com**.
+2. Em **Senders, Domains & Dedicated IPs → Senders → Add a sender**, cadastre o e-mail que vai
+   aparecer como remetente (pode ser o seu Gmail) e clique no link de confirmação que chega nele.
+3. Em **SMTP & API → API Keys → Generate a new API key**, crie a chave (começa com `xkeysib-`).
+4. No Render, adicione `BREVO_API_KEY` (a chave) e `EMAIL_FROM` (ex.: `vivIA <seu.email@gmail.com>`,
+   com o mesmo e-mail verificado no passo 2) e salve (o Render refaz o deploy).
+5. Se ainda houver `RESEND_API_KEY`, pode apagá-la: com o Brevo configurado, ele tem prioridade.
 
-Sem nada disso o app funciona normalmente; a tela de recuperação apenas avisa que o e-mail não
-está configurado. O código tem 8 caracteres, vale de 15 a 30 minutos, só funciona uma vez e
+Remetente Gmail sem domínio próprio pode cair no spam ou em "Promoções" no começo; com um domínio
+verificado no Brevo a entrega melhora. O Render gratuito **bloqueia SMTP**, por isso usamos a API
+(HTTPS). Localmente também dá para usar SMTP: `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USER`,
+`SMTP_PASSWORD` (no Gmail, uma "senha de app") e `EMAIL_FROM`.
+
+Sem nada disso o app funciona normalmente: a conta é criada sem e-mail de confirmação e a tela de
+recuperação avisa que o e-mail não está configurado. O código tem 8 caracteres, vale de 15 a 30 minutos, só funciona uma vez e
 encerra os logins antigos da conta.
+
+## Evitar a tela "Welcome to Render" (manter o app acordado)
+
+O plano gratuito desliga o serviço após **15 minutos sem acesso**; o próximo acesso mostra a tela
+"Welcome to Render / Service waking up" e demora cerca de 1 minuto. Um acesso automático a cada
+10 minutos evita isso. Um serviço ligado o mês todo usa ~744 das **750 horas gratuitas** mensais,
+então mantenha **só este serviço** acordado na conta.
+
+- **Automático, já no repositório:** `.github/workflows/manter-acordado.yml` acessa
+  `https://assessorfinanceiro.onrender.com/healthz` a cada 10 minutos pelo GitHub Actions (aba
+  **Actions** do repositório; se aparecer um botão para habilitar workflows, habilite). O GitHub
+  às vezes atrasa execuções agendadas e pausa agendamentos de repositórios sem commits há 60 dias.
+- **Reforço recomendado (5 minutos de configuração):** em **cron-job.org** (gratuito), crie um
+  cron job para `https://assessorfinanceiro.onrender.com/healthz` a cada **10 minutos**.
+
+Se mudar o endereço do app, atualize a URL no cron-job.org e defina a variável `APP_URL` em
+**Settings → Secrets and variables → Actions → Variables** do repositório.
 
 ## O que esperar do plano gratuito
 
-- O serviço **dorme após ~15 min sem acesso**; o primeiro acesso depois disso demora cerca de 1 minuto.
-  Avise os testadores ou abra o link você mesma antes da apresentação.
+- Sem o "manter acordado" acima, o serviço **dorme após ~15 min sem acesso** e o primeiro acesso
+  depois disso demora cerca de 1 minuto.
 - Memória limitada (512 MB): serve para poucos testadores ao mesmo tempo.
 - Se a página abrir mas não reagir, confira primeiro a `API_URL` (acima) e refaça o deploy;
   se continuar, veja os logs do Render.
@@ -95,5 +121,5 @@ encerra os logins antigos da conta.
 
 - Teste o fluxo completo com uma conta nova (cadastro, chave, chat, extrato).
 - O limite de tentativas de login fica na memória: use **uma instância só**.
-- "Esqueci minha senha" só funciona com o e-mail configurado (seção acima); sem ele, quem perder a senha precisa de ajuda manual.
+- E-mails (confirmação e "Esqueci minha senha") só funcionam com o Brevo configurado (seção acima).
 - Os dados financeiros ficam no seu banco: avise os testadores e peça dados fictícios.

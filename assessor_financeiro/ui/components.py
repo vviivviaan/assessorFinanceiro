@@ -794,6 +794,43 @@ def conversas_barra() -> rx.Component:
     )
 
 
+def aviso_sem_chave() -> rx.Component:
+    """Faixa acima do campo de mensagem quando a conta não tem chave de API:
+    deixa claro, antes mesmo de escrever, por que a assessora não responderia."""
+    return rx.cond(
+        AdvisorState.tem_chave_api,
+        rx.fragment(),
+        rx.hstack(
+            rx.icon("key-round", size=18, color="#b45309", flex_shrink="0"),
+            rx.text(
+                rx.text.strong("Falta uma chave de API. "),
+                "Para a assessora responder, cadastre a chave de um provedor de IA "
+                "(o Groq e o Gemini têm plano gratuito).",
+                size="2",
+                color="#7c2d12",
+            ),
+            rx.spacer(),
+            rx.button(
+                "Cadastrar chave",
+                on_click=AdvisorState.abrir_config,
+                size="2",
+                color_scheme="amber",
+                flex_shrink="0",
+                cursor="pointer",
+            ),
+            width="100%",
+            align_items="center",
+            spacing="3",
+            padding="0.75em 1em",
+            background_color="#fffbeb",
+            border="1px solid #fcd34d",
+            border_radius="12px",
+            flex_wrap=["wrap", "wrap", "nowrap"],
+            flex_shrink="0",
+        ),
+    )
+
+
 def chat_panel() -> rx.Component:
     """Conteúdo da aba Chat: histórico de mensagens + formulário. O header
     (logo/badge/zerar dados) agora é único e fica em `app_header()`, acima
@@ -816,6 +853,7 @@ def chat_panel() -> rx.Component:
             border_radius=RAIO_CARD,
             background_color="#fafbfd",
         ),
+        aviso_sem_chave(),
         chat_input_form(),
         width="100%",
         height="100%",
@@ -1448,6 +1486,7 @@ def onboarding_screen() -> rx.Component:
             align_items="center",
             justify_content="center",
         ),
+        rx.text(AdvisorState.saudacao, size="5", weight="bold", color=COR_NAVY, text_align="center"),
         rx.heading("Como você quer usar a vivIA?", size="6", color="#1a2540", text_align="center"),
         rx.text(
             "Escolha o modo de assessoria. Dá pra trocar depois.",
@@ -1654,9 +1693,20 @@ def _form_entrar_ou_criar() -> rx.Component:
             rx.cond(criando, "Criar sua conta", "Entrar na vivIA"),
             rx.cond(
                 criando,
-                "Use um e-mail e uma senha de pelo menos 8 caracteres.",
+                "Informe seu nome, um e-mail e uma senha de pelo menos 8 caracteres.",
                 "Seus dados e suas chaves de API ficam ligados à sua conta.",
             ),
+        ),
+        rx.cond(
+            criando,
+            rx.input(
+                placeholder="Nome completo",
+                value=AdvisorState.auth_nome,
+                on_change=AdvisorState.set_auth_nome,
+                size="3",
+                width="100%",
+            ),
+            rx.fragment(),
         ),
         rx.input(
             placeholder="E-mail",
@@ -1800,6 +1850,46 @@ def auth_screen() -> rx.Component:
     )
 
 
+def _ajuda_provedor(item: dict) -> rx.Component:
+    """Ícone ⓘ: ao passar o mouse mostra o que é o provedor e como criar a chave."""
+    return rx.hover_card.root(
+        rx.hover_card.trigger(
+            rx.icon(
+                "info",
+                size=15,
+                color="var(--gray-9)",
+                cursor="help",
+                aria_label="Como obter esta chave",
+            ),
+        ),
+        rx.hover_card.content(
+            rx.vstack(
+                rx.text(item["nome"], weight="bold", size="2", color="#1a2540"),
+                rx.text(item["ajuda"], size="2", color="var(--gray-11)"),
+                rx.text(
+                    "Crie uma conta no site do provedor, gere a chave e cole aqui.",
+                    size="1",
+                    color="var(--gray-9)",
+                ),
+                rx.link(
+                    rx.hstack(
+                        rx.text("Obter chave em ", item["site"], size="2"),
+                        rx.icon("external-link", size=13),
+                        spacing="1",
+                        align_items="center",
+                    ),
+                    href=item["url"],
+                    is_external=True,
+                ),
+                spacing="2",
+                max_width="280px",
+            ),
+            side="top",
+        ),
+        open_delay=150,
+    )
+
+
 def _chave_row(item: dict) -> rx.Component:
     """Uma linha da tela de Configurações: um provedor, com a chave
     mascarada (se já cadastrada) e o campo pra colar uma nova."""
@@ -1807,6 +1897,7 @@ def _chave_row(item: dict) -> rx.Component:
     return rx.vstack(
         rx.hstack(
             rx.text(item["nome"], weight="bold", size="2", color="#1a2540"),
+            _ajuda_provedor(item),
             rx.spacer(),
             rx.cond(
                 item["salva"] == "sim",
@@ -1844,8 +1935,58 @@ def _chave_row(item: dict) -> rx.Component:
             width="100%",
             spacing="2",
         ),
+        rx.link(
+            rx.hstack(
+                rx.text("Como obter esta chave", size="1"),
+                rx.icon("external-link", size=11),
+                spacing="1",
+                align_items="center",
+            ),
+            href=item["url"],
+            is_external=True,
+            color="var(--gray-10)",
+        ),
         width="100%",
         spacing="2",
+        padding="0.75em",
+        border="1px solid #e7e9f5",
+        border_radius="12px",
+    )
+
+
+def _nome_conta_secao() -> rx.Component:
+    """Bloco 'Seu nome' das Configurações (usado na saudação)."""
+    return rx.form(
+        rx.vstack(
+            rx.text("Seu nome", weight="bold", size="2", color="#1a2540"),
+            rx.hstack(
+                rx.input(
+                    placeholder="Nome completo",
+                    value=AdvisorState.cfg_nome,
+                    on_change=AdvisorState.set_cfg_nome,
+                    size="2",
+                    flex="1",
+                ),
+                rx.button("Salvar", type="submit", size="2"),
+                width="100%",
+                spacing="2",
+            ),
+            rx.cond(
+                AdvisorState.cfg_nome_msg != "",
+                rx.text(
+                    AdvisorState.cfg_nome_msg,
+                    size="2",
+                    color=rx.cond(AdvisorState.cfg_nome_ok, COR_VERDE, COR_VERMELHO),
+                ),
+                rx.fragment(),
+            ),
+            spacing="2",
+            align_items="start",
+            width="100%",
+        ),
+        on_submit=lambda _dados: AdvisorState.salvar_nome_conta(),
+        reset_on_submit=False,
+        width="100%",
         padding="0.75em",
         border="1px solid #e7e9f5",
         border_radius="12px",
@@ -1918,6 +2059,7 @@ def config_dialog() -> rx.Component:
                     rx.text(AdvisorState.config_msg, size="2", color="var(--gray-11)"),
                     rx.fragment(),
                 ),
+                _nome_conta_secao(),
                 _alterar_senha_secao(),
                 spacing="3",
                 width="100%",

@@ -221,9 +221,9 @@ def get_usuario(usuario_id: int) -> Usuario | None:
         return db.query(Usuario).filter(Usuario.id == usuario_id).first()
 
 
-def create_usuario(email: str, senha_hash: str) -> Usuario:
+def create_usuario(email: str, senha_hash: str, nome: str = "") -> Usuario:
     with rx.session() as db:
-        usuario = Usuario(email=email, senha_hash=senha_hash)
+        usuario = Usuario(email=email, senha_hash=senha_hash, nome=nome)
         db.add(usuario)
         db.commit()
         db.refresh(usuario)
@@ -266,6 +266,15 @@ def delete_sessoes_do_usuario(usuario_id: int) -> None:
     with rx.session() as db:
         db.query(SessaoUsuario).filter(SessaoUsuario.usuario_id == usuario_id).delete()
         db.commit()
+
+
+def atualizar_nome(usuario_id: int, nome: str) -> None:
+    with rx.session() as db:
+        usuario = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+        if usuario is not None:
+            usuario.nome = nome
+            db.add(usuario)
+            db.commit()
 
 
 def atualizar_senha(usuario_id: int, senha_hash: str) -> None:

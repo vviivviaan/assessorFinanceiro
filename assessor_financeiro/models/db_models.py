@@ -68,6 +68,8 @@ class Usuario(rx.Model, table=True):
 
     email: str = Field(unique=True, index=True)
     senha_hash: str
+    # Nome completo informado no cadastro (vazio em contas antigas).
+    nome: str = Field(default="", sa_column_kwargs={"server_default": ""})
     criado_em: Optional[datetime.datetime] = Field(default_factory=datetime.datetime.now)
 
 

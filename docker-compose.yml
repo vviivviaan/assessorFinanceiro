@@ -10,6 +10,8 @@ services:
       # volume (junto do banco), então sobrevive a rebuilds. Para usar uma
       # chave própria, defina VIVIA_SECRET_KEY no .env.
       VIVIA_SECRET_FILE: /app/data/secret.key
+      # Banco SQLite no volume (só no docker compose local; na hospedagem use DATABASE_URL).
+      DB_URL: sqlite:////app/data/reflex.db
     volumes:
       # Persiste o reflex.db (SQLite) fora do container, sobrevive a rebuilds.
       - vivia_data:/app/data

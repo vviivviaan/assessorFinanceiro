@@ -18,9 +18,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# reflex.db mora aqui dentro (volume Docker), não junto do código-fonte.
+# Pasta para o SQLite do docker compose local (volume). Em hospedagem o banco é
+# o PostgreSQL de DATABASE_URL. NÃO fixe DB_URL aqui: um SQLite dentro do
+# container é apagado a cada reinício do Render e as contas somem.
 RUN mkdir -p /app/data
-ENV DB_URL=sqlite:////app/data/reflex.db
 
 # Caddy (servidor web leve) copiado da imagem oficial.
 COPY --from=caddy:2-alpine /usr/bin/caddy /usr/bin/caddy

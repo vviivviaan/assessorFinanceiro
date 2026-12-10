@@ -23,10 +23,14 @@ class AuthMixin(rx.State, mixin=True):
 
     usuario_id: int = 0
     usuario_email: str = ""
+    usuario_nome: str = ""
+    # Há pelo menos uma chave de API utilizável? Sem ela o chat mostra um aviso.
+    tem_chave_api: bool = False
 
     # "entrar", "criar", "esqueci" (pede o código por e-mail) ou "redefinir" (código + senha nova)
     auth_modo: str = "entrar"
     auth_email: str = ""
+    auth_nome: str = ""
     auth_senha: str = ""
     auth_erro: str = ""
     auth_info: str = ""
@@ -39,6 +43,11 @@ class AuthMixin(rx.State, mixin=True):
     cfg_senha_msg: str = ""
     cfg_senha_ok: bool = False
 
+    # Nome da conta (dentro das Configurações)
+    cfg_nome: str = ""
+    cfg_nome_msg: str = ""
+    cfg_nome_ok: bool = False
+
     mostrar_config: bool = False
     chaves_ui: list[dict[str, str]] = []
     novas_chaves: dict[str, str] = {}
@@ -48,10 +57,19 @@ class AuthMixin(rx.State, mixin=True):
     def logado(self) -> bool:
         return self.usuario_id > 0
 
+    @rx.var
+    def saudacao(self) -> str:
+        """'Olá, Vivian!' (primeiro nome) ou só 'Olá!' em contas sem nome."""
+        nome = auth_service.primeiro_nome(self.usuario_nome)
+        return f"Olá, {nome}!" if nome else "Olá!"
+
     # --- Setters dos formulários ---
 
     def set_auth_email(self, valor: str):
         self.auth_email = valor
+
+    def set_auth_nome(self, valor: str):
+        self.auth_nome = valor
 
     def set_auth_senha(self, valor: str):
         self.auth_senha = valor
@@ -127,6 +145,15 @@ class AuthMixin(rx.State, mixin=True):
     def _definir_usuario(self, usuario):
         self.usuario_id = usuario.id
         self.usuario_email = usuario.email
+        self.usuario_nome = getattr(usuario, "nome", "") or ""
+        self._atualizar_tem_chave()
+
+    def _atualizar_tem_chave(self):
+        from assessor_financeiro.config import API_KEY_ENV_VARS
+        from assessor_financeiro.llm.model_factory import provedor_tem_chave
+
+        chaves = self._chaves_decifradas()
+        self.tem_chave_api = any(provedor_tem_chave(p, chaves) for p in API_KEY_ENV_VARS)
 
     def _restaurar_login(self) -> bool:
         """Retoma o login a partir do token guardado no navegador."""
@@ -141,7 +168,12 @@ class AuthMixin(rx.State, mixin=True):
         """Botão 'Entrar' / 'Criar conta' da tela de login."""
         try:
             if self.auth_modo == "criar":
-                usuario = auth_service.registrar(self.auth_email, self.auth_senha)
+                usuario = auth_service.registrar(
+                    self.auth_email, self.auth_senha, self.auth_nome
+                )
+                auth_service.enviar_confirmacao_cadastro_em_segundo_plano(
+                    usuario.email, usuario.nome
+                )
             else:
                 usuario = auth_service.autenticar(self.auth_email, self.auth_senha)
         except ErroAutenticacao as erro:
@@ -152,7 +184,9 @@ class AuthMixin(rx.State, mixin=True):
         self.token_login = auth_service.criar_sessao(usuario.id)
         self._definir_usuario(usuario)
         self.auth_senha = ""
+        self.auth_nome = ""
         self.auth_erro = ""
+        self.auth_info = ""
         self._pos_login()
 
     def sair(self):
@@ -161,6 +195,8 @@ class AuthMixin(rx.State, mixin=True):
         self.token_login = ""
         self.usuario_id = 0
         self.usuario_email = ""
+        self.usuario_nome = ""
+        self.tem_chave_api = False
         self.mostrar_config = False
         self.novas_chaves = {}
         self._limpar_campos_senha_config()
@@ -173,6 +209,29 @@ class AuthMixin(rx.State, mixin=True):
         self.cfg_senha_nova = ""
         self.cfg_senha_msg = ""
         self.cfg_senha_ok = False
+        self.cfg_nome = self.usuario_nome
+        self.cfg_nome_msg = ""
+        self.cfg_nome_ok = False
+
+    def set_cfg_nome(self, valor: str):
+        self.cfg_nome = valor
+
+    async def salvar_nome_conta(self):
+        """Botão 'Salvar nome' das Configurações."""
+        if self.usuario_id <= 0:
+            return
+        try:
+            nome = await asyncio.to_thread(
+                auth_service.atualizar_nome, self.usuario_id, self.cfg_nome
+            )
+        except ErroAutenticacao as erro:
+            self.cfg_nome_ok = False
+            self.cfg_nome_msg = str(erro)
+            return
+        self.usuario_nome = nome
+        self.cfg_nome = nome
+        self.cfg_nome_ok = True
+        self.cfg_nome_msg = "Nome salvo."
 
     def abrir_config(self):
         if self.usuario_id <= 0:
@@ -235,13 +294,15 @@ class AuthMixin(rx.State, mixin=True):
             return
         self.novas_chaves = {k: v for k, v in self.novas_chaves.items() if k != provedor}
         self.chaves_ui = auth_service.chaves_mascaradas(self.usuario_id)
-        self.config_msg = "Chave salva (criptografada)."
+        self._atualizar_tem_chave()
+        self.config_msg = "Chave salva (criptografada). Já pode conversar no chat."
 
     def remover_chave_provedor(self, provedor: str):
         if self.usuario_id <= 0:
             return
         auth_service.remover_chave(self.usuario_id, provedor)
         self.chaves_ui = auth_service.chaves_mascaradas(self.usuario_id)
+        self._atualizar_tem_chave()
         self.config_msg = "Chave removida."
 
     def _chaves_decifradas(self) -> dict[str, str]:

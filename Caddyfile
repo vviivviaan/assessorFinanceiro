@@ -5,6 +5,12 @@
 :{$PORT:8000} {
 	encode gzip
 
+	# Resposta mínima para o "mantenha acordado" (cron-job.org / GitHub Actions):
+	# qualquer requisição que chega ao serviço evita que o Render o desligue.
+	handle /healthz {
+		respond "ok" 200
+	}
+
 	@backend path /_event /_event/* /ping /_upload /_upload/* /_health
 	handle @backend {
 		reverse_proxy 127.0.0.1:8001

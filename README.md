@@ -38,7 +38,7 @@ Projeto de Iniciação Científica (IFES — Campus Serra), construído em Pytho
 | **Relatórios** | Entradas x saídas dos últimos 6 meses. Clicar em um mês mostra os gastos por categoria daquele mês. Exporta para CSV (formato do Excel em português). |
 | **Dois modos de uso** | **Pessoal** (suas próprias finanças) ou **Assessor Financeiro** (vários clientes ou empresas, cada um com dados isolados). |
 | **Várias conversas** | Cada perfil pode ter várias conversas. As transações valem para todas. |
-| **Contas e chaves por usuário** | Login por e-mail e senha, com "Esqueci minha senha" (código por e-mail) e "Alterar senha". Cada pessoa cadastra as próprias chaves de API, guardadas criptografadas. |
+| **Contas e chaves por usuário** | Login por e-mail e senha, com nome no cadastro, e-mail de confirmação, "Esqueci minha senha" (código por e-mail) e "Alterar senha". Cada pessoa cadastra as próprias chaves de API, guardadas criptografadas. |
 
 ## Como funciona por dentro
 
@@ -195,7 +195,7 @@ assessor_financeiro/
 │   ├── categorizacao.py           categorias por palavra-chave
 │   ├── auth_service.py            regras de login, sessões e chaves
 │   ├── security.py                hash de senha, tokens, criptografia e código de redefinição
-│   ├── email_service.py           envio de e-mail (Resend ou SMTP)
+│   ├── email_service.py           envio de e-mail (Brevo, Resend ou SMTP)
 │   ├── telemetry.py               registro das chamadas de IA (logs/llm_calls.jsonl)
 │   └── open_finance/              demonstração do fluxo Open Finance
 ├── models/db_models.py      tabelas do banco
@@ -292,7 +292,7 @@ Reflex roda só como API, o que cabe nos 512 MB do plano gratuito.
 
 ## Limitações conhecidas
 
-- "Esqueci minha senha" depende de um serviço de e-mail (`RESEND_API_KEY` ou SMTP, veja `DEPLOY.md`); sem ele, quem perde a senha precisa de ajuda manual.
+- A confirmação de cadastro e o "Esqueci minha senha" dependem de um serviço de e-mail (`BREVO_API_KEY` + `EMAIL_FROM`, veja `DEPLOY.md`).
 - O limite de tentativas de login fica na memória do servidor (use uma instância só).
 - O Open Finance é uma simulação: integrar um banco real exige credenciamento.
 - A categorização do chat depende da IA e pode variar; a dos arquivos é fixa por palavra-chave.
