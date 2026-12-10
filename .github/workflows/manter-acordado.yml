@@ -1,0 +1,20 @@
+# Mantém o app do Render acordado (o plano gratuito desliga o serviço após 15
+# minutos sem acesso e mostra a tela "Welcome to Render" ao acordar).
+# Um acesso a cada 10 minutos impede isso.
+name: Manter o app acordado
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Acessar o app
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://assessorfinanceiro.onrender.com' }}
+        run: |
+          curl -fsS --max-time 120 --retry 2 "$APP_URL/healthz" || true
