@@ -360,14 +360,21 @@ def _idioma_ocr() -> str:
 
 
 def _imagem_da_pagina(documento, indice: int) -> bytes:
-    """PNG em tons de cinza da página, a OCR_DPI."""
+    """Imagem da página em tons de cinza, a OCR_DPI, no formato PGM (que o
+    tesseract lê direto). Feito à mão para não depender do Pillow, que não está
+    instalado na imagem Docker."""
     pagina = documento[indice]
     try:
         bitmap = pagina.render(scale=OCR_DPI / 72, grayscale=True)
-        imagem = bitmap.to_pil()
-        png = io.BytesIO()
-        imagem.save(png, format="PNG")
-        return png.getvalue()
+        largura, altura, passo = bitmap.width, bitmap.height, bitmap.stride
+        bruto = bytes(bitmap.buffer)
+        if passo == largura:
+            pixels = bruto[: largura * altura]
+        else:  # cada linha pode ter bytes de preenchimento no fim
+            pixels = b"".join(
+                bruto[linha * passo: linha * passo + largura] for linha in range(altura)
+            )
+        return f"P5\n{largura} {altura}\n255\n".encode("ascii") + pixels
     finally:
         pagina.close()
 
