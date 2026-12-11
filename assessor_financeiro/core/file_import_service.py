@@ -11,6 +11,7 @@ esse texto em transações estruturadas é o agente extrator (LLM), orquestrado
 em `state.py` — a mesma infraestrutura que já processa o texto do chat.
 """
 import io
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -330,7 +331,11 @@ def _texto_com_pdfium(raw_bytes: bytes) -> str:
 # --- OCR (PDF que é só imagem) ---
 OCR_DPI = 300           # abaixo disso o tesseract erra vírgulas e dígitos
 OCR_MAX_PAGINAS = 10    # limita tempo e memória (plano gratuito: 512 MB)
-OCR_TIMEOUT_SEG = 60
+# O Render gratuito tem só uma fração de CPU: uma página pode levar bem mais
+# que no computador. Folga grande para não abortar no meio.
+OCR_TIMEOUT_SEG = 240
+
+logger = logging.getLogger(__name__)
 
 
 def ocr_disponivel() -> bool:
@@ -354,31 +359,64 @@ def _idioma_ocr() -> str:
     return "por" if "por" in idiomas else "eng"
 
 
+def _imagem_da_pagina(documento, indice: int) -> bytes:
+    """PNG em tons de cinza da página, a OCR_DPI."""
+    pagina = documento[indice]
+    try:
+        bitmap = pagina.render(scale=OCR_DPI / 72, grayscale=True)
+        imagem = bitmap.to_pil()
+        png = io.BytesIO()
+        imagem.save(png, format="PNG")
+        return png.getvalue()
+    finally:
+        pagina.close()
+
+
 def _texto_com_ocr(raw_bytes: bytes) -> str:
-    """Renderiza cada página como imagem e passa pelo tesseract."""
+    """Renderiza cada página como imagem e passa pelo tesseract, uma por vez
+    (pouca memória). Problemas ficam registrados no log do servidor."""
+    import os
     import subprocess
+    import time
 
     import pypdfium2 as pdfium
 
     idioma = _idioma_ocr()
+    # Uma thread só: com CPU limitada (Render gratuito), várias threads do
+    # OpenMP disputam a mesma fatia de CPU e o OCR fica muito mais lento.
+    ambiente = {**os.environ, "OMP_THREAD_LIMIT": "1"}
     documento = pdfium.PdfDocument(raw_bytes)
     try:
+        total = min(len(documento), OCR_MAX_PAGINAS)
         paginas = []
-        for indice in range(min(len(documento), OCR_MAX_PAGINAS)):
-            pagina = documento[indice]
-            imagem = pagina.render(scale=OCR_DPI / 72, grayscale=True).to_pil()
-            pagina.close()
-            png = io.BytesIO()
-            imagem.save(png, format="PNG")
-            del imagem
-            resultado = subprocess.run(
-                # psm 6 = bloco uniforme de texto: mantém cada lançamento numa linha
-                ["tesseract", "stdin", "stdout", "-l", idioma, "--psm", "6"],
-                input=png.getvalue(),
-                capture_output=True,
-                timeout=OCR_TIMEOUT_SEG,
+        for indice in range(total):
+            inicio = time.monotonic()
+            png = _imagem_da_pagina(documento, indice)
+            try:
+                resultado = subprocess.run(
+                    # psm 6 = bloco uniforme de texto: mantém cada lançamento numa linha
+                    ["tesseract", "stdin", "stdout", "-l", idioma, "--psm", "6"],
+                    input=png,
+                    capture_output=True,
+                    timeout=OCR_TIMEOUT_SEG,
+                    env=ambiente,
+                )
+            except subprocess.TimeoutExpired:
+                logger.warning("OCR: página %d/%d passou de %ss", indice + 1, total, OCR_TIMEOUT_SEG)
+                print(f"[vivIA] OCR: página {indice + 1}/{total} demorou demais", flush=True)
+                continue
+            texto = resultado.stdout.decode("utf-8", errors="ignore")
+            print(
+                f"[vivIA] OCR: página {indice + 1}/{total} ({idioma}) em "
+                f"{time.monotonic() - inicio:.1f}s, código {resultado.returncode}, "
+                f"{len(texto)} caracteres",
+                flush=True,
             )
-            paginas.append(resultado.stdout.decode("utf-8", errors="ignore"))
+            if resultado.returncode != 0:
+                # Ex.: -9 = processo morto por falta de memória.
+                erro = resultado.stderr.decode("utf-8", errors="ignore")[-500:]
+                print(f"[vivIA] OCR: tesseract falhou: {erro}", flush=True)
+            paginas.append(texto)
         return "\n".join(paginas).strip()
     finally:
         documento.close()
@@ -392,7 +430,9 @@ def extrair_texto_pdf_detalhado(raw_bytes: bytes) -> tuple[str, bool]:
         return texto, False
     try:
         texto_ocr = _texto_com_ocr(raw_bytes)
-    except Exception:
+    except Exception as erro:
+        logger.exception("OCR falhou")
+        print(f"[vivIA] OCR falhou: {type(erro).__name__}: {erro}", flush=True)
         return "", False
     return (texto_ocr, True) if _texto_util(texto_ocr) else ("", False)
 
