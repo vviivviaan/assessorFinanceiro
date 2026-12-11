@@ -62,6 +62,7 @@ from assessor_financeiro.core.file_import_service import (
     ocr_disponivel,
     parse_extrato_com_resumo,
 )
+from assessor_financeiro.core.extrato_texto import parse_texto_extrato
 from assessor_financeiro.core.telemetry import log_llm_call
 from assessor_financeiro.core.open_finance.mock_client import (
     ConsentimentoNaoAutorizado,
@@ -602,9 +603,13 @@ class AdvisorState(AuthMixin, rx.State):
             )
         return response
 
-    async def _transacoes_do_pdf(self, raw_bytes: bytes, origem: str) -> list[dict]:
-        """PDF não tem tabela fixa: extrai o texto e pede ao agente extrator
-        (o mesmo do chat) para transformá-lo em transações."""
+    async def _transacoes_do_pdf(self, raw_bytes: bytes, origem: str) -> tuple[list[dict], str]:
+        """Extrai o texto do PDF (direto ou por OCR) e o transforma em transações.
+
+        Extratos com uma linha por lançamento (data ... valor C/D saldo) são lidos
+        por um parser determinístico, sem IA: mais rápido, sem custo e sem risco
+        de valor inventado. Os demais (faturas, layouts diferentes) vão para o
+        agente extrator. Devolve (transações, aviso extra para o resumo)."""
         try:
             texto, via_ocr = await asyncio.to_thread(extrair_texto_pdf_detalhado, raw_bytes)
         except PdfProtegidoPorSenha:
@@ -626,6 +631,29 @@ class AdvisorState(AuthMixin, rx.State):
                 )
             raise ErroImportacao(
                 f"{motivo} Se o banco permitir, exporte o extrato em CSV, XLSX ou OFX."
+            )
+        if origem != ORIGEM_FATURA:
+            leitura = parse_texto_extrato(texto)
+            if leitura.reconhecido:
+                aviso = ""
+                if leitura.linhas_duvidosas:
+                    aviso = (
+                        f"\n\n⚠️ {leitura.linhas_duvidosas} linha(s) do extrato não "
+                        "puderam ser lidas com segurança e ficaram de fora. Confira na "
+                        "aba Transações e, se faltar algo, registre pelo chat."
+                    )
+                if via_ocr:
+                    aviso += (
+                        "\n\n🔎 Este PDF era uma imagem e foi lido por reconhecimento "
+                        "de texto (OCR): vale conferir os valores."
+                    )
+                return leitura.transacoes, aviso
+
+        if not any(provedor_tem_chave(p, self._chaves_decifradas()) for p in API_KEY_ENV_VARS):
+            raise ErroImportacao(
+                "Não reconheci o formato desse PDF sozinha e, para interpretá-lo com a "
+                "IA, preciso de uma chave de API. Cadastre uma em Configurações, ou "
+                "envie o extrato em CSV, XLSX ou OFX."
             )
         texto = texto[:TAMANHO_MAX_TEXTO_PDF]
         if via_ocr:
@@ -664,7 +692,10 @@ class AdvisorState(AuthMixin, rx.State):
         schema_valido = hasattr(lista_extraida, "gastos")
         log_llm_call("extractor", self.session_id_ativo, response=response, success=schema_valido)
         # `remover_ids` é ignorado de propósito: um arquivo importado só acrescenta.
-        return self._gastos_para_transacoes(lista_extraida.gastos) if schema_valido else []
+        if not schema_valido:
+            logger.warning("Extrator devolveu resposta fora do schema ao ler PDF")
+            return [], ""
+        return self._gastos_para_transacoes(lista_extraida.gastos), ""
 
     @staticmethod
     def _transacoes_do_arquivo_tabular(df) -> list[dict]:
@@ -720,13 +751,9 @@ class AdvisorState(AuthMixin, rx.State):
                 )
 
             pagamentos_ignorados = 0
+            aviso_extra = ""
             if extensao == ".pdf":
-                if not any(provedor_tem_chave(p, self._chaves_decifradas()) for p in API_KEY_ENV_VARS):
-                    raise ErroImportacao(
-                        "Para ler PDF eu preciso de uma chave de API. Cadastre uma em "
-                        "Configurações, ou envie o extrato em CSV, XLSX ou OFX."
-                    )
-                novas_transacoes = await self._transacoes_do_pdf(raw_bytes, origem)
+                novas_transacoes, aviso_extra = await self._transacoes_do_pdf(raw_bytes, origem)
             else:
                 df, pagamentos_ignorados = parse_extrato_com_resumo(file.name, raw_bytes, origem)
                 novas_transacoes = self._transacoes_do_arquivo_tabular(df)
@@ -742,7 +769,8 @@ class AdvisorState(AuthMixin, rx.State):
                     role="agent",
                     content=self._resumo_importacao(
                         rotulo, novas_transacoes, pagamentos_ignorados
-                    ),
+                    )
+                    + aviso_extra,
                 )
 
         except ErroImportacao as e:
