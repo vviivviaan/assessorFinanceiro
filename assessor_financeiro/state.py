@@ -63,6 +63,10 @@ from assessor_financeiro.core.file_import_service import (
     parse_extrato_com_resumo,
 )
 from assessor_financeiro.core.extrato_texto import parse_texto_extrato
+from assessor_financeiro.core.planilha_planejamento import (
+    eh_planilha_de_planejamento,
+    ler_planilha_planejamento,
+)
 from assessor_financeiro.core.telemetry import log_llm_call
 from assessor_financeiro.core.open_finance.mock_client import (
     ConsentimentoNaoAutorizado,
@@ -84,6 +88,12 @@ from agno.run.base import RunStatus
 from assessor_financeiro.llm.fallback import run_with_fallback
 
 logger = logging.getLogger("assessor_financeiro.state")
+
+
+def _chave_transacao(categoria, valor, tipo, quando) -> tuple:
+    """Identifica um lançamento para não importar o mesmo duas vezes."""
+    dia = quando.date() if hasattr(quando, "date") else quando
+    return ((categoria or "").strip().lower(), round(float(valor), 2), tipo, dia)
 
 MENSAGEM_BOAS_VINDAS = (
     "Olá! 👋 Sou a vivIA, sua Assessora Financeira Pessoal. "
@@ -697,6 +707,50 @@ class AdvisorState(AuthMixin, rx.State):
             return [], ""
         return self._gastos_para_transacoes(lista_extraida.gastos), ""
 
+    async def _transacoes_da_planilha_planejamento(self, raw_bytes: bytes) -> tuple[list[dict], str]:
+        """Planilha mensal 'categoria x dia' (abas por mês, colunas Dia 01..31):
+        lê só entradas e saídas, sem IA. Lançamentos que já existem (mesmo dia,
+        categoria, valor e tipo) não entram de novo, para a planilha poder ser
+        importada outra vez depois de atualizada."""
+        leitura = await asyncio.to_thread(ler_planilha_planejamento, raw_bytes)
+        existentes = {
+            _chave_transacao(t.category, t.amount, t.type, t.created_at)
+            for t in await asyncio.to_thread(get_transactions, self.session_id_ativo)
+        }
+        novas, repetidas = [], 0
+        for t in leitura.transacoes:
+            chave = _chave_transacao(t["category"], t["amount"], t["type"], t["created_at"])
+            if chave in existentes:
+                repetidas += 1
+                continue
+            existentes.add(chave)
+            novas.append(t)
+
+        aviso = ""
+        if leitura.meses:
+            entradas = sum(t["amount"] for t in novas if t["type"] == "Credito")
+            saidas = sum(t["amount"] for t in novas if t["type"] == "Debito")
+            aviso += (
+                f"\n\nMeses lidos: {', '.join(leitura.meses)}. "
+                f"Entradas: {formatar_reais(entradas)} · Saídas: {formatar_reais(saidas)}."
+            )
+        if repetidas:
+            aviso += (
+                f"\n\n↩️ {repetidas} lançamento(s) já estavam registrados e não foram "
+                "duplicados."
+            )
+        if leitura.abas_ignoradas:
+            aviso += (
+                "\n\n⚠️ Não reconheci o mês destas abas, e elas ficaram de fora: "
+                + ", ".join(leitura.abas_ignoradas)
+                + ". Use nomes como “Julho2026”."
+            )
+        if not novas and repetidas:
+            raise ErroImportacao(
+                "Todos os lançamentos dessa planilha já estavam registrados: nada novo para importar."
+            )
+        return novas, aviso
+
     @staticmethod
     def _transacoes_do_arquivo_tabular(df) -> list[dict]:
         """Linhas já validadas de um CSV/XLSX/OFX -> formato de `add_transactions`."""
@@ -754,6 +808,13 @@ class AdvisorState(AuthMixin, rx.State):
             aviso_extra = ""
             if extensao == ".pdf":
                 novas_transacoes, aviso_extra = await self._transacoes_do_pdf(raw_bytes, origem)
+            elif extensao in (".xlsx", ".xlsm") and await asyncio.to_thread(
+                eh_planilha_de_planejamento, raw_bytes
+            ):
+                rotulo = "planilha de planejamento"
+                novas_transacoes, aviso_extra = await self._transacoes_da_planilha_planejamento(
+                    raw_bytes
+                )
             else:
                 df, pagamentos_ignorados = parse_extrato_com_resumo(file.name, raw_bytes, origem)
                 novas_transacoes = self._transacoes_do_arquivo_tabular(df)
