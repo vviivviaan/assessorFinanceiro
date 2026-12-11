@@ -327,6 +327,76 @@ def _texto_com_pdfium(raw_bytes: bytes) -> str:
         documento.close()
 
 
+# --- OCR (PDF que é só imagem) ---
+OCR_DPI = 300           # abaixo disso o tesseract erra vírgulas e dígitos
+OCR_MAX_PAGINAS = 10    # limita tempo e memória (plano gratuito: 512 MB)
+OCR_TIMEOUT_SEG = 60
+
+
+def ocr_disponivel() -> bool:
+    """O OCR usa o programa `tesseract` (instalado na imagem Docker). No Windows
+    local ele normalmente não existe, e então o OCR fica desligado."""
+    import shutil
+
+    return shutil.which("tesseract") is not None
+
+
+def _idioma_ocr() -> str:
+    import subprocess
+
+    try:
+        saida = subprocess.run(
+            ["tesseract", "--list-langs"], capture_output=True, text=True, timeout=15
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "eng"
+    idiomas = {linha.strip() for linha in saida.splitlines()}
+    return "por" if "por" in idiomas else "eng"
+
+
+def _texto_com_ocr(raw_bytes: bytes) -> str:
+    """Renderiza cada página como imagem e passa pelo tesseract."""
+    import subprocess
+
+    import pypdfium2 as pdfium
+
+    idioma = _idioma_ocr()
+    documento = pdfium.PdfDocument(raw_bytes)
+    try:
+        paginas = []
+        for indice in range(min(len(documento), OCR_MAX_PAGINAS)):
+            pagina = documento[indice]
+            imagem = pagina.render(scale=OCR_DPI / 72, grayscale=True).to_pil()
+            pagina.close()
+            png = io.BytesIO()
+            imagem.save(png, format="PNG")
+            del imagem
+            resultado = subprocess.run(
+                # psm 6 = bloco uniforme de texto: mantém cada lançamento numa linha
+                ["tesseract", "stdin", "stdout", "-l", idioma, "--psm", "6"],
+                input=png.getvalue(),
+                capture_output=True,
+                timeout=OCR_TIMEOUT_SEG,
+            )
+            paginas.append(resultado.stdout.decode("utf-8", errors="ignore"))
+        return "\n".join(paginas).strip()
+    finally:
+        documento.close()
+
+
+def extrair_texto_pdf_detalhado(raw_bytes: bytes) -> tuple[str, bool]:
+    """Como `extrair_texto_pdf`, mas também diz se o texto veio de OCR (True),
+    para o extrator saber que pode haver erros de leitura."""
+    texto = extrair_texto_pdf(raw_bytes)
+    if texto or not ocr_disponivel():
+        return texto, False
+    try:
+        texto_ocr = _texto_com_ocr(raw_bytes)
+    except Exception:
+        return "", False
+    return (texto_ocr, True) if _texto_util(texto_ocr) else ("", False)
+
+
 def extrair_texto_pdf(raw_bytes: bytes) -> str:
     """Extrai todo o texto de um PDF (ex.: extrato bancário exportado em PDF).
 

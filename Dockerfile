@@ -5,10 +5,14 @@ FROM python:3.13-slim
 
 # curl/unzip: necessários para o Reflex baixar o Bun (runtime do frontend)
 # na primeira compilação.
+# tesseract-ocr (+ português): lê extratos em PDF que são só imagem (OCR), como
+# o "Extrato por período" da Caixa.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         unzip \
         ca-certificates \
+        tesseract-ocr \
+        tesseract-ocr-por \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

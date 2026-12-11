@@ -58,7 +58,8 @@ from assessor_financeiro.core.file_import_service import (
     ORIGEM_FATURA,
     ErroImportacao,
     PdfProtegidoPorSenha,
-    extrair_texto_pdf,
+    extrair_texto_pdf_detalhado,
+    ocr_disponivel,
     parse_extrato_com_resumo,
 )
 from assessor_financeiro.core.telemetry import log_llm_call
@@ -605,18 +606,46 @@ class AdvisorState(AuthMixin, rx.State):
         """PDF não tem tabela fixa: extrai o texto e pede ao agente extrator
         (o mesmo do chat) para transformá-lo em transações."""
         try:
-            texto = await asyncio.to_thread(extrair_texto_pdf, raw_bytes)
+            texto, via_ocr = await asyncio.to_thread(extrair_texto_pdf_detalhado, raw_bytes)
         except PdfProtegidoPorSenha:
             raise ErroImportacao(
                 "Esse PDF está protegido por senha. Abra o arquivo, salve uma cópia "
                 "sem senha (no leitor de PDF: Imprimir → Salvar como PDF) e envie de novo."
             )
         if not texto:
+            if ocr_disponivel():
+                motivo = (
+                    "Não consegui ler esse PDF: ele é uma imagem e o reconhecimento de "
+                    "texto (OCR) não encontrou lançamentos legíveis."
+                )
+            else:
+                motivo = (
+                    "Esse PDF é uma imagem (não tem texto por dentro) e o leitor de "
+                    "imagens (OCR) não está instalado neste computador. No site ele "
+                    "já funciona."
+                )
             raise ErroImportacao(
-                "Não encontrei texto nesse PDF (parece ser uma imagem escaneada). "
-                "Exporte o extrato em CSV, XLSX ou OFX, ou um PDF com texto selecionável."
+                f"{motivo} Se o banco permitir, exporte o extrato em CSV, XLSX ou OFX."
             )
         texto = texto[:TAMANHO_MAX_TEXTO_PDF]
+        if via_ocr:
+            texto = (
+                "ATENÇÃO: o texto abaixo foi lido de uma IMAGEM por OCR e pode ter "
+                "pequenos erros (vírgula faltando, 'C'/'D' trocados por símbolos, "
+                "letras no lugar de dígitos). Use a coluna de saldo e o contexto "
+                "para corrigir os valores; na dúvida, NÃO registre a linha.\n\n"
+                + texto
+            )
+        if origem != ORIGEM_FATURA:
+            texto = (
+                "Este é um EXTRATO DE CONTA. Cada lançamento vira uma transação com a "
+                "data do lançamento. Valores com 'C' (ou entradas, PIX/TED recebidos, "
+                "créditos de juros) são type Credito; com 'D' (débitos, PIX enviados, "
+                "compras, pagamentos) são type Debito. IGNORE linhas de 'SALDO DIA', "
+                "'SALDO ANTERIOR', saldos, totais e lançamentos de valor 0,00. Use o "
+                "favorecido ou o histórico para escolher a categoria.\n\n"
+                + texto
+            )
         if origem == ORIGEM_FATURA:
             texto = (
                 "ATENÇÃO: o texto abaixo é uma FATURA DE CARTÃO DE CRÉDITO. "

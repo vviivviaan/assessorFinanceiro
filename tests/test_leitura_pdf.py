@@ -82,3 +82,46 @@ def test_pdf_so_imagem_devolve_vazio():
 
 def test_arquivo_que_nao_e_pdf_devolve_vazio():
     assert fis.extrair_texto_pdf(b"isso nao e um pdf") == ""
+
+
+def pdf_imagem_com_texto() -> bytes:
+    """PDF que é só imagem, como o 'Extrato por período' da Caixa."""
+    from PIL import Image, ImageDraw, ImageFont
+    from reportlab.lib.utils import ImageReader
+
+    imagem = Image.new("RGB", (1700, 600), "white")
+    desenho = ImageDraw.Draw(imagem)
+    try:
+        fonte = ImageFont.truetype("DejaVuSans.ttf", 34)
+    except OSError:
+        fonte = ImageFont.load_default(size=34)
+    for i, linha in enumerate(LINHAS):
+        desenho.text((40, 40 + i * 70), linha, fill="black", font=fonte)
+    buffer = io.BytesIO()
+    folha = canvas.Canvas(buffer)
+    folha.drawImage(ImageReader(imagem), 20, 500, width=560, height=198)
+    folha.showPage()
+    folha.save()
+    return buffer.getvalue()
+
+
+def test_pdf_imagem_sem_texto_interno():
+    assert fis.extrair_texto_pdf(pdf_imagem_com_texto()) == ""
+
+
+@pytest.mark.skipif(not fis.ocr_disponivel(), reason="tesseract não instalado")
+def test_pdf_imagem_e_lido_por_ocr():
+    texto, via_ocr = fis.extrair_texto_pdf_detalhado(pdf_imagem_com_texto())
+    assert via_ocr is True
+    assert "SUPERMERCADO" in texto.upper() and "286,45" in texto
+
+
+def test_sem_tesseract_nao_tenta_ocr(monkeypatch):
+    monkeypatch.setattr(fis, "ocr_disponivel", lambda: False)
+    assert fis.extrair_texto_pdf_detalhado(pdf_imagem_com_texto()) == ("", False)
+
+
+def test_pdf_com_texto_nao_passa_pelo_ocr(monkeypatch):
+    monkeypatch.setattr(fis, "_texto_com_ocr", lambda raw: pytest.fail("não devia usar OCR"))
+    texto, via_ocr = fis.extrair_texto_pdf_detalhado(pdf_com_texto())
+    assert via_ocr is False and "SUPERMERCADO" in texto
