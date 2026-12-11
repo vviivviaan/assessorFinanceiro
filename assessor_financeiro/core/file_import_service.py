@@ -270,15 +270,88 @@ def parse_extrato_com_resumo(
     return normalizar_transacoes(df, origem)
 
 
+MIN_CARACTERES_TEXTO_PDF = 20  # menos que isso = nada útil extraído
+
+
+class PdfProtegidoPorSenha(ValueError):
+    """O PDF exige senha para abrir (comum em faturas de cartão)."""
+
+
+def _texto_util(texto: str) -> bool:
+    return len("".join(texto.split())) >= MIN_CARACTERES_TEXTO_PDF
+
+
+def _texto_com_pypdf(raw_bytes: bytes) -> str:
+    from pypdf import PdfReader
+
+    leitor = PdfReader(io.BytesIO(raw_bytes))
+    if leitor.is_encrypted:
+        # Muitos bancos "protegem" o PDF com senha de usuário vazia: abre sem pedir nada.
+        try:
+            if not leitor.decrypt(""):
+                raise PdfProtegidoPorSenha()
+        except PdfProtegidoPorSenha:
+            raise
+        except Exception as erro:  # algoritmo de criptografia não suportado etc.
+            raise PdfProtegidoPorSenha() from erro
+    paginas = []
+    for pagina in leitor.pages:
+        try:
+            paginas.append(pagina.extract_text() or "")
+        except Exception:  # uma página problemática não derruba as outras
+            paginas.append("")
+    return "\n".join(paginas).strip()
+
+
+def _texto_com_pdfium(raw_bytes: bytes) -> str:
+    """Leitor de reserva (motor de PDF do Chrome). Lê fontes e codificações que o
+    pypdf às vezes não entende, caso comum em extratos de banco."""
+    import pypdfium2 as pdfium
+
+    try:
+        documento = pdfium.PdfDocument(raw_bytes)
+    except pdfium.PdfiumError as erro:
+        if "password" in str(erro).lower():
+            raise PdfProtegidoPorSenha() from erro
+        raise
+    try:
+        paginas = []
+        for indice in range(len(documento)):
+            pagina = documento[indice]
+            pagina_texto = pagina.get_textpage()
+            paginas.append(pagina_texto.get_text_bounded() or "")
+            pagina_texto.close()
+            pagina.close()
+        return "\n".join(paginas).replace("\r\n", "\n").replace("\r", "\n").strip()
+    finally:
+        documento.close()
+
+
 def extrair_texto_pdf(raw_bytes: bytes) -> str:
     """Extrai todo o texto de um PDF (ex.: extrato bancário exportado em PDF).
 
     O texto extraído é passado adiante para o agente extrator (LLM) interpretar
     — PDFs de extrato não têm uma tabela fixa e variam demais entre bancos
     para um parser determinístico dar conta de todos.
-    """
-    from pypdf import PdfReader
 
-    leitor = PdfReader(io.BytesIO(raw_bytes))
-    paginas = [pagina.extract_text() or "" for pagina in leitor.pages]
-    return "\n".join(paginas).strip()
+    Tenta primeiro o pypdf e, se ele não achar texto útil (ou falhar), usa o
+    pdfium como reserva. Devolve "" só quando nenhum dos dois acha texto, o que
+    na prática indica PDF escaneado (imagem). Levanta `PdfProtegidoPorSenha`
+    quando o arquivo exige senha.
+    """
+    texto = ""
+    try:
+        texto = _texto_com_pypdf(raw_bytes)
+    except PdfProtegidoPorSenha:
+        raise
+    except Exception:
+        texto = ""
+    if _texto_util(texto):
+        return texto
+    try:
+        reserva = _texto_com_pdfium(raw_bytes)
+    except PdfProtegidoPorSenha:
+        raise
+    except Exception:
+        reserva = ""
+    return reserva if _texto_util(reserva) else ""

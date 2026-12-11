@@ -57,6 +57,7 @@ from assessor_financeiro.core.file_import_service import (
     ORIGEM_EXTRATO,
     ORIGEM_FATURA,
     ErroImportacao,
+    PdfProtegidoPorSenha,
     extrair_texto_pdf,
     parse_extrato_com_resumo,
 )
@@ -603,7 +604,13 @@ class AdvisorState(AuthMixin, rx.State):
     async def _transacoes_do_pdf(self, raw_bytes: bytes, origem: str) -> list[dict]:
         """PDF não tem tabela fixa: extrai o texto e pede ao agente extrator
         (o mesmo do chat) para transformá-lo em transações."""
-        texto = await asyncio.to_thread(extrair_texto_pdf, raw_bytes)
+        try:
+            texto = await asyncio.to_thread(extrair_texto_pdf, raw_bytes)
+        except PdfProtegidoPorSenha:
+            raise ErroImportacao(
+                "Esse PDF está protegido por senha. Abra o arquivo, salve uma cópia "
+                "sem senha (no leitor de PDF: Imprimir → Salvar como PDF) e envie de novo."
+            )
         if not texto:
             raise ErroImportacao(
                 "Não encontrei texto nesse PDF (parece ser uma imagem escaneada). "
